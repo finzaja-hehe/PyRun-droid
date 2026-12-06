@@ -6,26 +6,20 @@ plugins {
 
 android {
     namespace = "com.example.pyrun"
-    compileSdk = 35
-
+    compileSdk = 34
     defaultConfig {
         applicationId = "com.example.pyrun"
         minSdk = 24
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
-        }
+        versionCode = 4
+        versionName = "2.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    kotlinOptions { jvmTarget = "17" }
 }
 
 chaquopy {
@@ -33,6 +27,7 @@ chaquopy {
         version = "3.11"
         pip {
             install("requests")
+            install("numpy")
         }
     }
 }
