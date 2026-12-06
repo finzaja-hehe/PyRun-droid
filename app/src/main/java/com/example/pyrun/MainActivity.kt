@@ -7,7 +7,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -69,6 +71,7 @@ class MainActivity : Activity() {
     private var fontSize = 14f
     private var inputDialog: AlertDialog? = null
 
+    private val REQ_IMPORT = 42
     private val prefs by lazy { getSharedPreferences("pyrun", MODE_PRIVATE) }
     private val scriptDir by lazy { File(filesDir, "scripts").apply { mkdirs() } }
 
@@ -78,7 +81,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!Python.isStarted()) Python.start(AndroidPlatform(this))
-        runner = Python.getInstance().getModule("runner")
+        val py = Python.getInstance()
+        runner = py.getModule("runner")
+        // folder skrip: bisa di-import & jadi folder kerja (untuk open('data.csv'))
+        py.getModule("sys").get("path")!!.callAttr("insert", 0, scriptDir.absolutePath)
+        py.getModule("os").callAttr("chdir", scriptDir.absolutePath)
         bridge = Bridge(this)
         buildUi()
     }
@@ -244,20 +251,21 @@ class MainActivity : Activity() {
     // ---------- Menu & file ----------
     private fun showMenu(anchor: View) {
         val m = PopupMenu(this, anchor)
-        val items = listOf("Baru", "Buka...", "Simpan...", "Hapus...", "Contoh kode",
-            "Bagikan kode", "Salin output", "Font +", "Font -")
+        val items = listOf("Baru", "Buka...", "Impor file...", "Simpan...", "Hapus...",
+            "Contoh kode", "Bagikan kode", "Salin output", "Font +", "Font -")
         items.forEachIndexed { i, t -> m.menu.add(0, i, i, t) }
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 0 -> { editor.setText(""); curName = null; updateTitle() }
                 1 -> openFile()
-                2 -> saveFile()
-                3 -> deleteFile()
-                4 -> showExamples()
-                5 -> shareCode()
-                6 -> copyOutput()
-                7 -> setFont(fontSize + 2)
-                8 -> setFont(fontSize - 2)
+                2 -> pickImport()
+                3 -> saveFile()
+                4 -> deleteFile()
+                5 -> showExamples()
+                6 -> shareCode()
+                7 -> copyOutput()
+                8 -> setFont(fontSize + 2)
+                9 -> setFont(fontSize - 2)
             }
             true
         }
@@ -271,7 +279,10 @@ class MainActivity : Activity() {
     }
 
     private fun scriptNames(): List<String> =
-        scriptDir.listFiles()?.filter { it.extension == "py" }?.map { it.name }?.sorted() ?: emptyList()
+        scriptDir.listFiles()?.filter { it.isFile && it.extension == "py" }?.map { it.name }?.sorted() ?: emptyList()
+
+    private fun allNames(): List<String> =
+        scriptDir.listFiles()?.filter { it.isFile }?.map { it.name }?.sorted() ?: emptyList()
 
     private fun openFile() {
         val names = scriptNames()
@@ -284,6 +295,57 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    // ---------- Impor file ----------
+    private fun pickImport() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        startActivityForResult(i, REQ_IMPORT)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { c -> for (i in 0 until c.itemCount) uris.add(c.getItemAt(i).uri) }
+        data.data?.let { uris.add(it) }
+        importUris(uris.distinct())
+    }
+
+    private fun queryName(uri: Uri): String? =
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+        }
+
+    private fun importUris(uris: List<Uri>) {
+        var count = 0
+        var lastPy: String? = null
+        for (u in uris) {
+            try {
+                val name = (queryName(u) ?: "import_" + (count + 1) + ".py").replace("/", "_")
+                val target = File(scriptDir, name)
+                contentResolver.openInputStream(u)?.use { inp ->
+                    target.outputStream().use { out -> inp.copyTo(out) }
+                }
+                count++
+                if (name.endsWith(".py")) lastPy = name
+            } catch (e: Exception) {
+                toast("Gagal impor: " + e.message)
+            }
+        }
+        if (count == 0) return
+        lastPy?.let {
+            editor.setText(File(scriptDir, it).readText())
+            curName = it
+            updateTitle()
+        }
+        toast(count.toString() + " file diimpor")
+    }
+
+    // ---------- Simpan / hapus / lainnya ----------
     private fun saveFile() {
         val et = EditText(this).apply { setSingleLine(); setText(curName ?: "skrip.py") }
         AlertDialog.Builder(this).setTitle("Simpan sebagai").setView(et)
@@ -299,7 +361,7 @@ class MainActivity : Activity() {
     }
 
     private fun deleteFile() {
-        val names = scriptNames()
+        val names = allNames()
         if (names.isEmpty()) { toast("Tidak ada file"); return }
         AlertDialog.Builder(this).setTitle("Hapus file")
             .setItems(names.toTypedArray()) { _, i ->
@@ -354,6 +416,14 @@ class MainActivity : Activity() {
 
                 k = Kucing('Mimi')
                 print(k.nama, 'berkata', k.suara())
+            """.trimIndent() + "\n",
+            "Baca file impor" to """
+                import os
+
+                print('Folder kerja:', os.getcwd())
+                print('Isi folder:', os.listdir('.'))
+                # Contoh baca file data hasil impor:
+                # print(open('data.txt').read())
             """.trimIndent() + "\n",
             "Ambil data web" to """
                 import requests
